@@ -1,0 +1,41 @@
+name: Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: npm install --legacy-peer-deps
+      - run: npm run build
+      - run: test -d android || npx cap add android
+      - run: npx cap sync android
+      - name: Version, permissions and icon
+        run: |
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" android/app/build.gradle
+          sed -i 's#</manifest>#<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n</manifest>#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<application android:requestLegacyExternalStorage="true"#' android/app/src/main/AndroidManifest.xml
+          RES=android/app/src/main/res
+          rm -rf $RES/mipmap-anydpi-v26
+          for f in $RES/mipmap-*/ic_launcher*.png; do cp public/icons/icon-192x192.png "$f"; done
+      - run: cd android && chmod +x gradlew && ./gradlew assembleRelease
+      - name: Sign
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > release.p12
+          TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $TOOLS/zipalign -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          $TOOLS/apksigner sign --ks release.p12 --ks-pass env:KEYSTORE_PASSWORD --out SnapDL.apk aligned.apk
+      - name: Publish
+        run: gh release create "android-${{ github.run_number }}" SnapDL.apk --title "SnapDL Android 1.${{ github.run_number }}" --notes "Android app" --latest
